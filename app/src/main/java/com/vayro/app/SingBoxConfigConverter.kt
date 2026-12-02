@@ -113,7 +113,7 @@ object SingBoxConfigConverter {
         var port: Int
         val userInfo = uri.rawUserInfo
         if (userInfo != null) {
-            val decoded = decode(userInfo)
+            val decoded = decode(userInfo).let { if (it.contains(":")) it else decodeBase64(it) }
             val pair = decoded.split(":", limit = 2)
             require(pair.size == 2) { "Invalid Shadowsocks credentials" }
             method = pair[0]; password = pair[1]
@@ -177,7 +177,7 @@ object SingBoxConfigConverter {
     private fun requiredPort(uri: URI): Int = uri.port.takeIf { it in 1..65535 }
         ?: throw IllegalArgumentException("Server port is invalid")
 
-    private fun decode(value: String): String = URLDecoder.decode(value, StandardCharsets.UTF_8.name())
+    private fun decode(value: String): String = URLDecoder.decode(value.replace("+", "%2B"), StandardCharsets.UTF_8.name())
 
     private fun decodeBase64(value: String): String {
         val normalized = value.replace('-', '+').replace('_', '/')
