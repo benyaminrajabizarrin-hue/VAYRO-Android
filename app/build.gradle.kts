@@ -15,11 +15,8 @@ android {
         versionCode = 4
         versionName = "0.2.2"
 
-        // VAYRO's current test target (Xiaomi 12T Pro) uses 64-bit ARM.
-        // Excluding unused emulator/x86 and 32-bit native libraries reduces APK size.
-        ndk {
-            abiFilters += listOf("arm64-v8a")
-        }
+        // Keep every ABI shipped by libbox; Gradle packages the matching native
+        // libraries for ARM and x86 devices instead of forcing arm64-only installs.
     }
 
     buildFeatures {
