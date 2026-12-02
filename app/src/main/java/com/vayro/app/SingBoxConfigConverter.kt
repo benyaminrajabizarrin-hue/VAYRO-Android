@@ -35,7 +35,7 @@ object SingBoxConfigConverter {
             .put("inbounds", JSONArray().put(JSONObject()
                 .put("type", "tun").put("tag", "tun-in")
                 .put("address", JSONArray().put("172.19.0.1/30").put("fdfe:dcba:9876::1/126"))
-                .put("auto_route", true).put("strict_route", true).put("stack", "system")))
+                .put("auto_route", true).put("stack", "system")))
             .put("outbounds", JSONArray().put(outbound)
                 .put(JSONObject().put("type", "direct").put("tag", "direct")))
             .put("route", JSONObject().put("final", "proxy"))
