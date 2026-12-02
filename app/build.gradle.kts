@@ -16,6 +16,10 @@ android {
         versionName = "0.2.1"
     }
 
+    buildFeatures {
+        buildConfig = true
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
