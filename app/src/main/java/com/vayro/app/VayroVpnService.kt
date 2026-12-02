@@ -61,7 +61,11 @@ class VayroVpnService : VpnService(), PlatformInterface, CommandServerHandler {
             val server = CommandServer(this, this)
             commandServer = server
             server.start()
-            server.startOrReloadService(config, OverrideOptions())
+            // The UI stores share links (vless://, vmess://, trojan://, ss://).
+            // libbox expects a sing-box JSON document, so convert before starting
+            // the native service instead of passing the share link as raw JSON.
+            val singBoxConfig = SingBoxConfigConverter.buildTunConfig(config)
+            server.startOrReloadService(singBoxConfig, OverrideOptions())
             // A successful command-server call alone does not prove that Android created
             // the TUN interface. Do not report a false connected state.
             check(tunnel != null) { "هسته sing-box رابط VPN را ایجاد نکرد؛ جزئیات بیشتر در گزارش خطا ثبت شد." }
