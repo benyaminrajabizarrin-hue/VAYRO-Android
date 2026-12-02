@@ -2,6 +2,10 @@
 
 VAYRO is a Persian-first Android VPN client project built with Kotlin and Jetpack Compose.
 
+## License
+
+VAYRO is being developed under GPL-3.0-or-later. The bundled sing-box libbox engine is also GPL-3.0-or-later; corresponding source and third-party notices must accompany distributed builds.
+
 ## Version 0.2.1
 
 This maintenance build adds the VAYRO adaptive launcher icon and updates the app version metadata. The app still provides local configuration management only.
