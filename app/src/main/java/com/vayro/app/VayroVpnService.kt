@@ -16,6 +16,10 @@ import io.nekohasekai.libbox.*
 
 import java.util.concurrent.Executors
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 class VayroVpnService : VpnService(), PlatformInterface, CommandServerHandler {
     companion object {
@@ -29,6 +33,10 @@ class VayroVpnService : VpnService(), PlatformInterface, CommandServerHandler {
     }
 
     private val executor = Executors.newSingleThreadExecutor()
+    private val watchdog: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor()
+    private val attemptCounter = AtomicLong(0)
+    @Volatile private var startupWatchdog: ScheduledFuture<*>? = null
+    @Volatile private var startupTimedOut = false
     @Volatile private var commandServer: CommandServer? = null
     @Volatile private var tunnel: ParcelFileDescriptor? = null
     @Volatile private var stopping = false
@@ -53,27 +61,55 @@ class VayroVpnService : VpnService(), PlatformInterface, CommandServerHandler {
     }
 
     private fun startTunnel(config: String) {
-        if (commandServer != null) return
+        if (commandServer != null) {
+            publishState("error", "موتور اتصال از قبل فعال است؛ ابتدا قطع اتصال را بزنید.")
+            return
+        }
+        val attempt = attemptCounter.incrementAndGet()
+        startupTimedOut = false
         stopping = false
         publishState("connecting", "")
+        Log.i(TAG, "VPN startup phase=begin attempt=$attempt")
         try {
+            check(VayroApplication.runtimeReady) {
+                "موتور sing-box آماده نیست: \${VayroApplication.runtimeError}"
+            }
             check(VpnService.prepare(this) == null) { "مجوز VPN صادر نشده است" }
+
+            Log.i(TAG, "VPN startup phase=create-command-server")
             val server = CommandServer(this, this)
             commandServer = server
             server.start()
-            // The UI stores share links (vless://, vmess://, trojan://, ss://).
-            // libbox expects a sing-box JSON document, so convert before starting
-            // the native service instead of passing the share link as raw JSON.
+            Log.i(TAG, "VPN startup phase=command-server-started")
+
+            // Convert locally stored share links to the sing-box JSON schema.
             val singBoxConfig = SingBoxConfigConverter.buildTunConfig(config)
+            Log.i(TAG, "VPN startup phase=config-converted")
+
+            // Report a stalled native startup without closing libbox concurrently.
+            startupWatchdog = watchdog.schedule({
+                if (attemptCounter.get() == attempt && !startupTimedOut) {
+                    startupTimedOut = true
+                    Log.e(TAG, "VPN startup watchdog expired after 45 seconds")
+                    publishState("error", "راه‌اندازی هسته بیش از ۴۵ ثانیه طول کشید. گزارش VAYRO را بررسی کنید.")
+                    updateNotification("راه‌اندازی ناموفق؛ برای تلاش دوباره قطع اتصال را بزنید")
+                }
+            }, 45, TimeUnit.SECONDS)
+
+            Log.i(TAG, "VPN startup phase=native-start")
             server.startOrReloadService(singBoxConfig, OverrideOptions())
-            // A successful command-server call alone does not prove that Android created
-            // the TUN interface. Do not report a false connected state.
-            check(tunnel != null) { "هسته sing-box رابط VPN را ایجاد نکرد؛ جزئیات بیشتر در گزارش خطا ثبت شد." }
+            startupWatchdog?.cancel(false)
+            startupWatchdog = null
+            check(!startupTimedOut) { "راه‌اندازی هسته بیش از ۴۵ ثانیه طول کشید." }
+            check(tunnel != null) { "هسته sing-box رابط VPN را ایجاد نکرد؛ گزارش VAYRO را بررسی کنید." }
+
             publishState("connected", "")
             updateNotification("متصل")
-            Log.i(TAG, "sing-box service started")
+            Log.i(TAG, "VPN startup phase=connected")
         } catch (error: Exception) {
-            Log.e(TAG, "VPN startup failed", error)
+            startupWatchdog?.cancel(false)
+            startupWatchdog = null
+            Log.e(TAG, "VPN startup failed at attempt=$attempt", error)
             publishState("error", error.message ?: "راه‌اندازی VPN ناموفق بود")
             runCatching { commandServer?.closeService() }
             runCatching { commandServer?.close() }
@@ -87,6 +123,9 @@ class VayroVpnService : VpnService(), PlatformInterface, CommandServerHandler {
 
     private fun stopTunnel() {
         if (stopping) return
+        attemptCounter.incrementAndGet()
+        startupWatchdog?.cancel(false)
+        startupWatchdog = null
         stopping = true
         publishState("disconnecting", "")
         val server = commandServer
@@ -107,6 +146,9 @@ class VayroVpnService : VpnService(), PlatformInterface, CommandServerHandler {
     }
 
     override fun onDestroy() {
+        attemptCounter.incrementAndGet()
+        startupWatchdog?.cancel(false)
+        watchdog.shutdownNow()
         executor.execute { stopTunnel() }
         executor.shutdown()
         super.onDestroy()
