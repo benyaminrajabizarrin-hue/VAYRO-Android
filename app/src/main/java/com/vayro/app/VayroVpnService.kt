@@ -195,9 +195,6 @@ class VayroVpnService : VpnService(), PlatformInterface, CommandServerHandler {
                     "${it.address.hostAddress}/${it.networkPrefixLength}"
                 }.iterator())
                 dnsServer = StringArray(props.dnsServers.mapNotNull { it.hostAddress }.iterator())
-                dnsSearchDomain = StringArray(
-                    props.domains?.split(Regex("""[,\\s]+"""))?.filter { it.isNotBlank() }.orEmpty().iterator()
-                )
                 gateway = StringArray(
                     props.routes.filter { it.destination.prefixLength == 0 }
                         .mapNotNull { it.gateway?.hostAddress }.iterator()
@@ -290,9 +287,12 @@ class VayroVpnService : VpnService(), PlatformInterface, CommandServerHandler {
             if (iterator.hasNext()) iterator.next() else null
     }
 
-    private class StringArray(private val iterator: Iterator<String>) : StringIterator {
-        override fun len(): Int = 0
-        override fun hasNext(): Boolean = iterator.hasNext()
-        override fun next(): String = iterator.next()
+    private class StringArray(values: Iterator<String>) : StringIterator {
+        private val items = values.asSequence().toList()
+        private var position = 0
+
+        override fun len(): Int = items.size
+        override fun hasNext(): Boolean = position < items.size
+        override fun next(): String = items[position++]
     }
 }
