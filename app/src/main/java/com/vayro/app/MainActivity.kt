@@ -1,13 +1,18 @@
 package com.vayro.app
 
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.VpnService
 import android.os.Bundle
+import android.os.Build
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -118,6 +123,47 @@ private fun VayroRoot() {
     var importText by remember { mutableStateOf("") }
     var importError by remember { mutableStateOf<String?>(null) }
     var showClearDialog by remember { mutableStateOf(false) }
+    var vpnPermissionGranted by remember { mutableStateOf(false) }
+    var pendingConfig by remember { mutableStateOf<String?>(null) }
+    var vpnState by remember { mutableStateOf("disconnected") }
+    var vpnError by remember { mutableStateOf("") }
+    fun startVpn(rawConfig: String) {
+        val intent = Intent(context, VayroVpnService::class.java).apply {
+            action = VayroVpnService.ACTION_CONNECT
+            putExtra(VayroVpnService.EXTRA_CONFIG, rawConfig)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent) else context.startService(intent)
+    }
+    LaunchedEffect(Unit) {
+        val prefs = context.getSharedPreferences("vayro_vpn_state", Context.MODE_PRIVATE)
+        // Recover from a previous process death: a persisted "connecting" state
+        // must not leave the connect button disabled forever.
+        val previousState = prefs.getString("state", "disconnected") ?: "disconnected"
+        if (previousState == "connecting" || previousState == "disconnecting") {
+            prefs.edit()
+                .putString("state", "disconnected")
+                .putString("error", "تلاش قبلی کامل نشد؛ دوباره اتصال را امتحان کن.")
+                .apply()
+        }
+        while (true) {
+            vpnState = prefs.getString("state", "disconnected") ?: "disconnected"
+            vpnError = prefs.getString("error", "") ?: ""
+            kotlinx.coroutines.delay(900)
+        }
+    }
+    val vpnPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        // Re-check Android's authoritative VPN consent state instead of relying only
+        // on the activity result code.
+        vpnPermissionGranted = VpnService.prepare(context) == null
+        if (vpnPermissionGranted && pendingConfig != null) {
+            startVpn(pendingConfig!!)
+            pendingConfig = null
+        } else {
+            Toast.makeText(context, "اجازه VPN داده نشد.", Toast.LENGTH_LONG).show()
+        }
+    }
     val colors = colorsFor(themeMode)
 
     LaunchedEffect(configs) { saveConfigs(context, configs) }
@@ -178,7 +224,33 @@ private fun VayroRoot() {
                         selectedId = selectedId,
                         onOpenServers = { page = AppPage.SERVERS },
                         onImport = { importText = ""; importError = null; showImport = true },
-                        onSelectServer = { selectedId = it }
+                        onSelectServer = { selectedId = it },
+                        vpnPermissionGranted = vpnPermissionGranted,
+                        vpnState = vpnState,
+                        vpnError = vpnError,
+                        onConnect = {
+                            val selected = configs.firstOrNull { it.id == selectedId } ?: configs.firstOrNull()
+                            if (selected == null) {
+                                Toast.makeText(context, "ابتدا یک کانفیگ اضافه و انتخاب کن.", Toast.LENGTH_LONG).show()
+                            } else {
+                                Toast.makeText(context, "درخواست اتصال به VAYRO ارسال شد.", Toast.LENGTH_SHORT).show()
+                                pendingConfig = selected.raw
+                                val consentIntent = VpnService.prepare(context)
+                                if (consentIntent == null) {
+                                    vpnPermissionGranted = true
+                                    startVpn(selected.raw)
+                                    pendingConfig = null
+                                } else {
+                                    vpnPermissionLauncher.launch(consentIntent)
+                                }
+                            }
+                        },
+                        onDisconnect = {
+                            val intent = Intent(context, VayroVpnService::class.java).apply {
+                                action = VayroVpnService.ACTION_DISCONNECT
+                            }
+                            context.startService(intent)
+                        }
                     )
                     AppPage.SERVERS -> ServersPage(
                         colors = colors,
@@ -304,7 +376,12 @@ private fun HomePage(
     selectedId: Long?,
     onOpenServers: () -> Unit,
     onImport: () -> Unit,
-    onSelectServer: (Long) -> Unit
+    onSelectServer: (Long) -> Unit,
+    vpnPermissionGranted: Boolean,
+    vpnState: String,
+    vpnError: String,
+    onConnect: () -> Unit,
+    onDisconnect: () -> Unit
 ) {
     val selected = configs.firstOrNull { it.id == selectedId } ?: configs.firstOrNull()
     Column(
@@ -343,22 +420,44 @@ private fun HomePage(
                     Spacer(Modifier.height(15.dp))
                     Text("VAYRO PROTECTION", color = colors.accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
                     Spacer(Modifier.height(7.dp))
-                    Text("اتصال هنوز فعال نیست", color = colors.text, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        when (vpnState) {
+                            "connected" -> "اتصال برقرار است"
+                            "connecting" -> "در حال اتصال…"
+                            "disconnecting" -> "در حال قطع اتصال…"
+                            "error" -> "اتصال برقرار نشد"
+                            else -> "اتصال هنوز فعال نیست"
+                        },
+                        color = colors.text, fontSize = 20.sp, fontWeight = FontWeight.Bold
+                    )
                     Spacer(Modifier.height(5.dp))
                     Text(
-                        "نسخه ۰.۲ آماده مدیریت کانفیگ‌هاست؛ موتور VPN در حال توسعه است.",
+                        when (vpnState) {
+                            "connected" -> "ترافیک شبکه از تونل انتخاب‌شده عبور می‌کند."
+                            "connecting" -> "VAYRO در حال راه‌اندازی موتور اتصال است."
+                            "disconnecting" -> "در حال بستن تونل VPN."
+                            "error" -> vpnError.ifBlank { "اتصال ناموفق بود؛ کانفیگ و دسترسی شبکه را بررسی کن." }
+                            else -> "با اتصال، اندروید مجوز رسمی VPN را نمایش می‌دهد و پس از تأیید، تلاش برای برقراری تونل آغاز می‌شود."
+                        },
                         color = colors.muted, fontSize = 12.sp
                     )
                     Spacer(Modifier.height(17.dp))
                     Button(
-                        onClick = onImport,
+                        onClick = { if (vpnState == "connected") onDisconnect() else onConnect() },
+                        enabled = vpnState != "connecting" && vpnState != "disconnecting",
                         modifier = Modifier.fillMaxWidth().height(51.dp),
                         shape = RoundedCornerShape(15.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
                     ) {
-                        Icon(Icons.Default.Add, null)
+                        Icon(Icons.Default.Security, null)
                         Spacer(Modifier.width(8.dp))
-                        Text("افزودن سرور جدید", fontWeight = FontWeight.Bold)
+                        Text(if (vpnState == "connected") "قطع اتصال" else if (vpnState == "connecting") "در حال اتصال…" else "اتصال به سرور", fontWeight = FontWeight.Bold)
+                    }
+                    Spacer(Modifier.height(9.dp))
+                    TextButton(onClick = onImport) {
+                        Icon(Icons.Default.Add, null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("افزودن سرور جدید")
                     }
                 }
             }
