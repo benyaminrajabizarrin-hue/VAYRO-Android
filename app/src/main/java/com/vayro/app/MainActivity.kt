@@ -126,10 +126,13 @@ private fun VayroRoot() {
     val vpnPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
-        vpnPermissionGranted = result.resultCode == Activity.RESULT_OK
+        // Re-check Android's authoritative VPN consent state instead of relying only
+        // on the activity result code.
+        vpnPermissionGranted = result.resultCode == Activity.RESULT_OK && VpnService.prepare(context) == null
         Toast.makeText(
             context,
-            if (vpnPermissionGranted) "مجوز VPN تأیید شد؛ اتصال هنوز راه‌اندازی نشده است." else "درخواست مجوز VPN رد شد.",
+            if (vpnPermissionGranted) "اجازه VPN به VAYRO داده شد. برای اتصال واقعی، موتور VPN باید فعال باشد."
+            else "اجازه VPN داده نشد.",
             Toast.LENGTH_LONG
         ).show()
     }
@@ -196,16 +199,14 @@ private fun VayroRoot() {
                         onSelectServer = { selectedId = it },
                         vpnPermissionGranted = vpnPermissionGranted,
                         onRequestVpnPermission = {
-                            if (configs.isEmpty()) {
-                                Toast.makeText(context, "ابتدا یک کانفیگ اضافه کن.", Toast.LENGTH_SHORT).show()
+                            // VPN consent is an Android-level permission and can be
+                            // requested independently of whether a server is imported.
+                            val consentIntent = VpnService.prepare(context)
+                            if (consentIntent == null) {
+                                vpnPermissionGranted = true
+                                Toast.makeText(context, "اجازه VPN قبلاً برای VAYRO صادر شده است.", Toast.LENGTH_LONG).show()
                             } else {
-                                val consentIntent = VpnService.prepare(context)
-                                if (consentIntent == null) {
-                                    vpnPermissionGranted = true
-                                    Toast.makeText(context, "مجوز VPN قبلاً تأیید شده است؛ موتور اتصال هنوز باید راه‌اندازی شود.", Toast.LENGTH_LONG).show()
-                                } else {
-                                    vpnPermissionLauncher.launch(consentIntent)
-                                }
+                                vpnPermissionLauncher.launch(consentIntent)
                             }
                         }
                     )
@@ -375,13 +376,13 @@ private fun HomePage(
                     Text("VAYRO PROTECTION", color = colors.accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
                     Spacer(Modifier.height(7.dp))
                     Text(
-                        if (vpnPermissionGranted) "مجوز VPN تأیید شده" else "اتصال هنوز فعال نیست",
+                        if (vpnPermissionGranted) "اجازه VPN تأیید شده" else "اتصال هنوز فعال نیست",
                         color = colors.text, fontSize = 20.sp, fontWeight = FontWeight.Bold
                     )
                     Spacer(Modifier.height(5.dp))
                     Text(
                         if (vpnPermissionGranted) "اندروید اجازه VPN را صادر کرده؛ راه‌اندازی تونل در مرحله بعدی انجام می‌شود."
-                        else "برای درخواست اجازه رسمی اندروید، دکمه اتصال را بزن. موتور VPN هنوز در حال تکمیل است.",
+                        else "با زدن دکمه، پنجره رسمی اندروید برای اجازه ایجاد اتصال VPN نمایش داده می‌شود. این اجازه به‌تنهایی اتصال را شروع نمی‌کند.",
                         color = colors.muted, fontSize = 12.sp
                     )
                     Spacer(Modifier.height(17.dp))
@@ -393,7 +394,7 @@ private fun HomePage(
                     ) {
                         Icon(Icons.Default.Security, null)
                         Spacer(Modifier.width(8.dp))
-                        Text(if (vpnPermissionGranted) "مجوز VPN دریافت شد" else "اتصال و درخواست مجوز", fontWeight = FontWeight.Bold)
+                        Text(if (vpnPermissionGranted) "مجوز VPN دریافت شد" else "درخواست اجازه VPN", fontWeight = FontWeight.Bold)
                     }
                     Spacer(Modifier.height(9.dp))
                     TextButton(onClick = onImport) {
