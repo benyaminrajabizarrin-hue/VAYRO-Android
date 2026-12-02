@@ -12,11 +12,19 @@ android {
         applicationId = "com.vayro.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.2.2"
+        versionCode = 5
+        versionName = "0.2.3"
+    }
 
-        // Keep every ABI shipped by libbox; Gradle packages the matching native
-        // libraries for ARM and x86 devices instead of forcing arm64-only installs.
+    // Build one APK per CPU architecture instead of bundling every native
+    // sing-box library into one oversized universal APK.
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a", "x86_64")
+            isUniversalApk = false
+        }
     }
 
     buildFeatures {
