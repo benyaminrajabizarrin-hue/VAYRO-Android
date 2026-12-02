@@ -31,7 +31,7 @@ object SingBoxConfigConverter {
             .put("log", JSONObject().put("level", "warn"))
             .put("dns", JSONObject().put("servers", JSONArray().put(JSONObject()
                 .put("tag", "remote-dns").put("address", "https://1.1.1.1/dns-query")
-                .put("detour", "proxy"))).put("final", "remote-dns"))
+                .put("detour", "direct"))).put("final", "remote-dns"))
             .put("inbounds", JSONArray().put(JSONObject()
                 .put("type", "tun").put("tag", "tun-in")
                 .put("address", JSONArray().put("172.19.0.1/30").put("fdfe:dcba:9876::1/126"))
@@ -47,7 +47,7 @@ object SingBoxConfigConverter {
         val uuid = decode(uri.rawUserInfo.orEmpty())
         require(uuid.isNotBlank()) { "VLESS UUID is missing" }
         val query = query(uri.rawQuery)
-        val tls = tlsOptions(query)
+        val tls = tlsOptions(query, requiredHost(uri))
         val outbound = JSONObject()
             .put("type", "vless").put("tag", "proxy")
             .put("server", requiredHost(uri)).put("server_port", requiredPort(uri))
@@ -69,7 +69,7 @@ object SingBoxConfigConverter {
             .put("server", requiredHost(uri)).put("server_port", requiredPort(uri))
             .put("password", password)
         addTransport(outbound, query)
-        outbound.put("tls", tlsOptions(query) ?: JSONObject().put("enabled", true)
+        outbound.put("tls", tlsOptions(query, requiredHost(uri)) ?: JSONObject().put("enabled", true)
             .put("server_name", query["sni"] ?: uri.host))
         return outbound
     }
@@ -138,21 +138,29 @@ object SingBoxConfigConverter {
     private fun addTransport(outbound: JSONObject, query: Map<String, String>) {
         when (query["type"] ?: query["network"] ?: "tcp") {
             "tcp", "raw", "" -> Unit
-            "ws" -> outbound.put("transport", JSONObject().put("type", "ws")
-                .put("path", query["path"] ?: "/")
-                .put("headers", JSONObject().put("Host", query["host"] ?: "")))
+            "ws" -> {
+                val transport = JSONObject().put("type", "ws").put("path", query["path"] ?: "/")
+                query["host"]?.takeIf { it.isNotBlank() }?.let {
+                    transport.put("headers", JSONObject().put("Host", it))
+                }
+                outbound.put("transport", transport)
+            }
             "grpc" -> outbound.put("transport", JSONObject().put("type", "grpc")
                 .put("service_name", query["serviceName"] ?: query["service_name"] ?: ""))
             else -> throw IllegalArgumentException("Unsupported transport")
         }
     }
 
-    private fun tlsOptions(query: Map<String, String>): JSONObject? {
+    private fun tlsOptions(query: Map<String, String>, defaultServerName: String): JSONObject? {
         val security = query["security"] ?: query["tls"] ?: return null
         if (security == "none" || security == "false") return null
         require(security == "tls" || security == "reality") { "Unsupported TLS mode" }
+        val serverName = query["sni"] ?: query["servername"] ?: defaultServerName
         val tls = JSONObject().put("enabled", true)
-            .put("server_name", query["sni"] ?: query["servername"] ?: "")
+            .put("server_name", serverName)
+        query["alpn"]?.takeIf { it.isNotBlank() }?.let { value ->
+            tls.put("alpn", JSONArray(value.split(',').map(String::trim).filter(String::isNotEmpty)))
+        }
         if (query["fp"].orEmpty().isNotBlank()) tls.put("utls", JSONObject()
             .put("enabled", true).put("fingerprint", query["fp"]))
         if (security == "reality") {
