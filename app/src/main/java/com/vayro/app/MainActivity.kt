@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.VpnService
 import android.os.Bundle
+import android.os.Build
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -123,18 +124,36 @@ private fun VayroRoot() {
     var importError by remember { mutableStateOf<String?>(null) }
     var showClearDialog by remember { mutableStateOf(false) }
     var vpnPermissionGranted by remember { mutableStateOf(false) }
+    var pendingConfig by remember { mutableStateOf<String?>(null) }
+    var vpnState by remember { mutableStateOf("disconnected") }
+    var vpnError by remember { mutableStateOf("") }
+    fun startVpn(rawConfig: String) {
+        val intent = Intent(context, VayroVpnService::class.java).apply {
+            action = VayroVpnService.ACTION_CONNECT
+            putExtra(VayroVpnService.EXTRA_CONFIG, rawConfig)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent) else context.startService(intent)
+    }
+    LaunchedEffect(Unit) {
+        while (true) {
+            val prefs = context.getSharedPreferences("vayro_vpn_state", Context.MODE_PRIVATE)
+            vpnState = prefs.getString("state", "disconnected") ?: "disconnected"
+            vpnError = prefs.getString("error", "") ?: ""
+            kotlinx.coroutines.delay(900)
+        }
+    }
     val vpnPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
         // Re-check Android's authoritative VPN consent state instead of relying only
         // on the activity result code.
-        vpnPermissionGranted = result.resultCode == Activity.RESULT_OK && VpnService.prepare(context) == null
-        Toast.makeText(
-            context,
-            if (vpnPermissionGranted) "اجازه VPN به VAYRO داده شد. برای اتصال واقعی، موتور VPN باید فعال باشد."
-            else "اجازه VPN داده نشد.",
-            Toast.LENGTH_LONG
-        ).show()
+        vpnPermissionGranted = VpnService.prepare(context) == null
+        if (vpnPermissionGranted && pendingConfig != null) {
+            startVpn(pendingConfig!!)
+            pendingConfig = null
+        } else {
+            Toast.makeText(context, "اجازه VPN داده نشد.", Toast.LENGTH_LONG).show()
+        }
     }
     val colors = colorsFor(themeMode)
 
@@ -198,16 +217,29 @@ private fun VayroRoot() {
                         onImport = { importText = ""; importError = null; showImport = true },
                         onSelectServer = { selectedId = it },
                         vpnPermissionGranted = vpnPermissionGranted,
-                        onRequestVpnPermission = {
-                            // VPN consent is an Android-level permission and can be
-                            // requested independently of whether a server is imported.
-                            val consentIntent = VpnService.prepare(context)
-                            if (consentIntent == null) {
-                                vpnPermissionGranted = true
-                                Toast.makeText(context, "اجازه VPN قبلاً برای VAYRO صادر شده است.", Toast.LENGTH_LONG).show()
+                        vpnState = vpnState,
+                        vpnError = vpnError,
+                        onConnect = {
+                            val selected = configs.firstOrNull { it.id == selectedId } ?: configs.firstOrNull()
+                            if (selected == null) {
+                                Toast.makeText(context, "ابتدا یک کانفیگ اضافه و انتخاب کن.", Toast.LENGTH_LONG).show()
                             } else {
-                                vpnPermissionLauncher.launch(consentIntent)
+                                pendingConfig = selected.raw
+                                val consentIntent = VpnService.prepare(context)
+                                if (consentIntent == null) {
+                                    vpnPermissionGranted = true
+                                    startVpn(selected.raw)
+                                    pendingConfig = null
+                                } else {
+                                    vpnPermissionLauncher.launch(consentIntent)
+                                }
                             }
+                        },
+                        onDisconnect = {
+                            val intent = Intent(context, VayroVpnService::class.java).apply {
+                                action = VayroVpnService.ACTION_DISCONNECT
+                            }
+                            context.startService(intent)
                         }
                     )
                     AppPage.SERVERS -> ServersPage(
@@ -336,7 +368,10 @@ private fun HomePage(
     onImport: () -> Unit,
     onSelectServer: (Long) -> Unit,
     vpnPermissionGranted: Boolean,
-    onRequestVpnPermission: () -> Unit
+    vpnState: String,
+    vpnError: String,
+    onConnect: () -> Unit,
+    onDisconnect: () -> Unit
 ) {
     val selected = configs.firstOrNull { it.id == selectedId } ?: configs.firstOrNull()
     Column(
@@ -376,25 +411,37 @@ private fun HomePage(
                     Text("VAYRO PROTECTION", color = colors.accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
                     Spacer(Modifier.height(7.dp))
                     Text(
-                        if (vpnPermissionGranted) "اجازه VPN تأیید شده" else "اتصال هنوز فعال نیست",
+                        when (vpnState) {
+                            "connected" -> "اتصال برقرار است"
+                            "connecting" -> "در حال اتصال…"
+                            "disconnecting" -> "در حال قطع اتصال…"
+                            "error" -> "اتصال برقرار نشد"
+                            else -> "اتصال هنوز فعال نیست"
+                        },
                         color = colors.text, fontSize = 20.sp, fontWeight = FontWeight.Bold
                     )
                     Spacer(Modifier.height(5.dp))
                     Text(
-                        if (vpnPermissionGranted) "اندروید اجازه VPN را صادر کرده؛ راه‌اندازی تونل در مرحله بعدی انجام می‌شود."
-                        else "با زدن دکمه، پنجره رسمی اندروید برای اجازه ایجاد اتصال VPN نمایش داده می‌شود. این اجازه به‌تنهایی اتصال را شروع نمی‌کند.",
+                        when (vpnState) {
+                            "connected" -> "ترافیک شبکه از تونل انتخاب‌شده عبور می‌کند."
+                            "connecting" -> "VAYRO در حال راه‌اندازی موتور اتصال است."
+                            "disconnecting" -> "در حال بستن تونل VPN."
+                            "error" -> vpnError.ifBlank { "اتصال ناموفق بود؛ کانفیگ و دسترسی شبکه را بررسی کن." }
+                            else -> "با اتصال، اندروید مجوز رسمی VPN را نمایش می‌دهد و پس از تأیید، تلاش برای برقراری تونل آغاز می‌شود."
+                        },
                         color = colors.muted, fontSize = 12.sp
                     )
                     Spacer(Modifier.height(17.dp))
                     Button(
-                        onClick = onRequestVpnPermission,
+                        onClick = { if (vpnState == "connected") onDisconnect() else onConnect() },
+                        enabled = vpnState != "connecting" && vpnState != "disconnecting",
                         modifier = Modifier.fillMaxWidth().height(51.dp),
                         shape = RoundedCornerShape(15.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
                     ) {
                         Icon(Icons.Default.Security, null)
                         Spacer(Modifier.width(8.dp))
-                        Text(if (vpnPermissionGranted) "مجوز VPN دریافت شد" else "درخواست اجازه VPN", fontWeight = FontWeight.Bold)
+                        Text(if (vpnState == "connected") "قطع اتصال" else if (vpnState == "connecting") "در حال اتصال…" else "اتصال به سرور", fontWeight = FontWeight.Bold)
                     }
                     Spacer(Modifier.height(9.dp))
                     TextButton(onClick = onImport) {
