@@ -4,10 +4,13 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.VpnService
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -118,6 +121,17 @@ private fun VayroRoot() {
     var importText by remember { mutableStateOf("") }
     var importError by remember { mutableStateOf<String?>(null) }
     var showClearDialog by remember { mutableStateOf(false) }
+    var vpnPermissionGranted by remember { mutableStateOf(false) }
+    val vpnPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        vpnPermissionGranted = result.resultCode == RESULT_OK
+        Toast.makeText(
+            context,
+            if (vpnPermissionGranted) "مجوز VPN تأیید شد؛ اتصال هنوز راه‌اندازی نشده است." else "درخواست مجوز VPN رد شد.",
+            Toast.LENGTH_LONG
+        ).show()
+    }
     val colors = colorsFor(themeMode)
 
     LaunchedEffect(configs) { saveConfigs(context, configs) }
@@ -178,7 +192,21 @@ private fun VayroRoot() {
                         selectedId = selectedId,
                         onOpenServers = { page = AppPage.SERVERS },
                         onImport = { importText = ""; importError = null; showImport = true },
-                        onSelectServer = { selectedId = it }
+                        onSelectServer = { selectedId = it },
+                        vpnPermissionGranted = vpnPermissionGranted,
+                        onRequestVpnPermission = {
+                            if (configs.isEmpty()) {
+                                Toast.makeText(context, "ابتدا یک کانفیگ اضافه کن.", Toast.LENGTH_SHORT).show()
+                            } else {
+                                val consentIntent = VpnService.prepare(context)
+                                if (consentIntent == null) {
+                                    vpnPermissionGranted = true
+                                    Toast.makeText(context, "مجوز VPN قبلاً تأیید شده است؛ موتور اتصال هنوز باید راه‌اندازی شود.", Toast.LENGTH_LONG).show()
+                                } else {
+                                    vpnPermissionLauncher.launch(consentIntent)
+                                }
+                            }
+                        }
                     )
                     AppPage.SERVERS -> ServersPage(
                         colors = colors,
@@ -304,7 +332,9 @@ private fun HomePage(
     selectedId: Long?,
     onOpenServers: () -> Unit,
     onImport: () -> Unit,
-    onSelectServer: (Long) -> Unit
+    onSelectServer: (Long) -> Unit,
+    vpnPermissionGranted: Boolean,
+    onRequestVpnPermission: () -> Unit
 ) {
     val selected = configs.firstOrNull { it.id == selectedId } ?: configs.firstOrNull()
     Column(
@@ -343,22 +373,32 @@ private fun HomePage(
                     Spacer(Modifier.height(15.dp))
                     Text("VAYRO PROTECTION", color = colors.accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
                     Spacer(Modifier.height(7.dp))
-                    Text("اتصال هنوز فعال نیست", color = colors.text, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        if (vpnPermissionGranted) "مجوز VPN تأیید شده" else "اتصال هنوز فعال نیست",
+                        color = colors.text, fontSize = 20.sp, fontWeight = FontWeight.Bold
+                    )
                     Spacer(Modifier.height(5.dp))
                     Text(
-                        "نسخه ۰.۲ آماده مدیریت کانفیگ‌هاست؛ موتور VPN در حال توسعه است.",
+                        if (vpnPermissionGranted) "اندروید اجازه VPN را صادر کرده؛ راه‌اندازی تونل در مرحله بعدی انجام می‌شود."
+                        else "برای درخواست اجازه رسمی اندروید، دکمه اتصال را بزن. موتور VPN هنوز در حال تکمیل است.",
                         color = colors.muted, fontSize = 12.sp
                     )
                     Spacer(Modifier.height(17.dp))
                     Button(
-                        onClick = onImport,
+                        onClick = onRequestVpnPermission,
                         modifier = Modifier.fillMaxWidth().height(51.dp),
                         shape = RoundedCornerShape(15.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
                     ) {
-                        Icon(Icons.Default.Add, null)
+                        Icon(Icons.Default.Security, null)
                         Spacer(Modifier.width(8.dp))
-                        Text("افزودن سرور جدید", fontWeight = FontWeight.Bold)
+                        Text(if (vpnPermissionGranted) "مجوز VPN دریافت شد" else "اتصال و درخواست مجوز", fontWeight = FontWeight.Bold)
+                    }
+                    Spacer(Modifier.height(9.dp))
+                    TextButton(onClick = onImport) {
+                        Icon(Icons.Default.Add, null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("افزودن سرور جدید")
                     }
                 }
             }
