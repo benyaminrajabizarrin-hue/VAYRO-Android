@@ -1,5 +1,6 @@
 package com.vayro.app
 
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -125,7 +126,7 @@ private fun VayroRoot() {
     val vpnPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
-        vpnPermissionGranted = result.resultCode == RESULT_OK
+        vpnPermissionGranted = result.resultCode == Activity.RESULT_OK
         Toast.makeText(
             context,
             if (vpnPermissionGranted) "مجوز VPN تأیید شد؛ اتصال هنوز راه‌اندازی نشده است." else "درخواست مجوز VPN رد شد.",
