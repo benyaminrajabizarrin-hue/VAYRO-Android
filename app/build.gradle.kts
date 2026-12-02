@@ -39,5 +39,7 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
+    // sing-box Android core; GPL-3.0-or-later. VPN service integration is the next step.
+    implementation("com.github.singbox-android:libbox:1.14.7")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
