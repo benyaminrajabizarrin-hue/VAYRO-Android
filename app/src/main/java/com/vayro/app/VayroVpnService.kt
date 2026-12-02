@@ -15,6 +15,7 @@ import android.util.Log
 import io.nekohasekai.libbox.*
 
 import java.util.concurrent.Executors
+import java.util.concurrent.ConcurrentHashMap
 
 class VayroVpnService : VpnService(), PlatformInterface, CommandServerHandler {
     companion object {
@@ -31,6 +32,7 @@ class VayroVpnService : VpnService(), PlatformInterface, CommandServerHandler {
     @Volatile private var commandServer: CommandServer? = null
     @Volatile private var tunnel: ParcelFileDescriptor? = null
     @Volatile private var stopping = false
+    private val interfaceCallbacks = ConcurrentHashMap<InterfaceUpdateListener, ConnectivityManager.NetworkCallback>()
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -108,7 +110,9 @@ class VayroVpnService : VpnService(), PlatformInterface, CommandServerHandler {
 
     override fun localDNSTransport(): LocalDNSTransport? = null
     override fun usePlatformAutoDetectInterfaceControl(): Boolean = true
-    override fun autoDetectInterfaceControl(fd: Int) { protect(fd) }
+    override fun autoDetectInterfaceControl(fd: Int) {
+        check(protect(fd)) { "sing-box نتوانست سوکت خروجی را از تونل VPN محافظت کند" }
+    }
 
     override fun openTun(options: TunOptions): Int {
         check(VpnService.prepare(this) == null) { "مجوز VPN موجود نیست" }
@@ -158,22 +162,58 @@ class VayroVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         Libbox.findConnectionOwner(ipProtocol, sourceAddress, sourcePort, destinationAddress, destinationPort)
 
     override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
-        // The core calls this when it needs the currently active Android network.
-        // Report the current default network immediately; a full callback-based
-        // monitor can be added without returning a permanently empty interface list.
+        closeDefaultInterfaceMonitor(listener)
+        val cm = getSystemService(ConnectivityManager::class.java)
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: android.net.Network) = reportDefaultInterface(listener)
+            override fun onLost(network: android.net.Network) = reportDefaultInterface(listener)
+            override fun onCapabilitiesChanged(
+                network: android.net.Network,
+                networkCapabilities: NetworkCapabilities
+            ) = reportDefaultInterface(listener)
+        }
+        try {
+            cm.registerDefaultNetworkCallback(callback)
+            interfaceCallbacks[listener] = callback
+            reportDefaultInterface(listener)
+        } catch (error: Exception) {
+            Log.w(TAG, "Could not monitor default network", error)
+            listener.updateDefaultInterface("", -1, false, false)
+        }
+    }
+
+    override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
+        val callback = interfaceCallbacks.remove(listener) ?: return
+        runCatching {
+            getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(callback)
+        }.onFailure { Log.w(TAG, "Could not unregister network callback", it) }
+    }
+
+    private fun reportDefaultInterface(listener: InterfaceUpdateListener) {
         runCatching {
             val cm = getSystemService(ConnectivityManager::class.java)
-            val network = cm.activeNetwork ?: return
-            val props = cm.getLinkProperties(network) ?: return
-            val caps = cm.getNetworkCapabilities(network) ?: return
-            val iface = props.interfaceName?.let { java.net.NetworkInterface.getByName(it) } ?: return
+            val network = cm.activeNetwork
+            if (network == null) {
+                listener.updateDefaultInterface("", -1, false, false)
+                return
+            }
+            val props = cm.getLinkProperties(network)
+            val caps = cm.getNetworkCapabilities(network)
+            val name = props?.interfaceName
+            val iface = name?.let { java.net.NetworkInterface.getByName(it) }
+            if (iface == null || caps == null) {
+                listener.updateDefaultInterface("", -1, false, false)
+                return
+            }
             val metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
-            val constrained = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_CONGESTED).not()
-            listener.updateDefaultInterface(iface.name, iface.index, metered, constrained)
-        }.onFailure { Log.w(TAG, "Could not report default network", it) }
+            // Android does not expose Apple's Low Data Mode equivalent here.
+            listener.updateDefaultInterface(iface.name, iface.index, metered, false)
+        }.onFailure {
+            Log.w(TAG, "Could not report default network", it)
+            listener.updateDefaultInterface("", -1, false, false)
+        }
     }
-    override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {}
+
     override fun getInterfaces(): NetworkInterfaceIterator {
         val cm = getSystemService(ConnectivityManager::class.java)
         val result = mutableListOf<io.nekohasekai.libbox.NetworkInterface>()
