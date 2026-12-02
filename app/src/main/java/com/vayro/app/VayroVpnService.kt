@@ -5,6 +5,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Intent
 import android.net.VpnService
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.Process
+import android.system.OsConstants
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.Log
@@ -56,6 +60,9 @@ class VayroVpnService : VpnService(), PlatformInterface, CommandServerHandler {
             commandServer = server
             server.start()
             server.startOrReloadService(config, OverrideOptions())
+            // A successful command-server call alone does not prove that Android created
+            // the TUN interface. Do not report a false connected state.
+            check(tunnel != null) { "هسته sing-box رابط VPN را ایجاد نکرد؛ جزئیات بیشتر در گزارش خطا ثبت شد." }
             publishState("connected", "")
             updateNotification("متصل")
             Log.i(TAG, "sing-box service started")
@@ -150,9 +157,71 @@ class VayroVpnService : VpnService(), PlatformInterface, CommandServerHandler {
     override fun findConnectionOwner(ipProtocol: Int, sourceAddress: String, sourcePort: Int, destinationAddress: String, destinationPort: Int): ConnectionOwner =
         Libbox.findConnectionOwner(ipProtocol, sourceAddress, sourcePort, destinationAddress, destinationPort)
 
-    override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {}
+    override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
+        // The core calls this when it needs the currently active Android network.
+        // Report the current default network immediately; a full callback-based
+        // monitor can be added without returning a permanently empty interface list.
+        runCatching {
+            val cm = getSystemService(ConnectivityManager::class.java)
+            val network = cm.activeNetwork ?: return
+            val props = cm.getLinkProperties(network) ?: return
+            val caps = cm.getNetworkCapabilities(network) ?: return
+            val iface = props.interfaceName?.let { java.net.NetworkInterface.getByName(it) } ?: return
+            val metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+            val constrained = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_CONGESTED).not()
+            listener.updateDefaultInterface(iface.name, iface.index, metered, constrained)
+        }.onFailure { Log.w(TAG, "Could not report default network", it) }
+    }
     override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {}
-    override fun getInterfaces(): NetworkInterfaceIterator = EmptyInterfaces()
+    override fun getInterfaces(): NetworkInterfaceIterator {
+        val cm = getSystemService(ConnectivityManager::class.java)
+        val result = mutableListOf<io.nekohasekai.libbox.NetworkInterface>()
+        val systemInterfaces = runCatching {
+            java.net.NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+        }.getOrDefault(emptyList())
+
+        for (network in cm.allNetworks) {
+            val props = cm.getLinkProperties(network) ?: continue
+            val caps = cm.getNetworkCapabilities(network) ?: continue
+            val name = props.interfaceName ?: continue
+            val systemInterface = systemInterfaces.firstOrNull { it.name == name } ?: continue
+
+            val item = io.nekohasekai.libbox.NetworkInterface().apply {
+                this.name = name
+                index = systemInterface.index
+                mtu = runCatching { systemInterface.mtu }.getOrDefault(0)
+                addresses = StringArray(systemInterface.interfaceAddresses.map {
+                    "${it.address.hostAddress}/${it.networkPrefixLength}"
+                }.iterator())
+                dnsServer = StringArray(props.dnsServers.mapNotNull { it.hostAddress }.iterator())
+                dnsSearchDomain = StringArray(
+                    props.domains?.split(Regex("""[,\\s]+"""))?.filter { it.isNotBlank() }.orEmpty().iterator()
+                )
+                gateway = StringArray(
+                    props.routes.filter { it.destination.prefixLength == 0 }
+                        .mapNotNull { it.gateway?.hostAddress }.iterator()
+                )
+                type = when {
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> Libbox.InterfaceTypeWIFI
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> Libbox.InterfaceTypeCellular
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> Libbox.InterfaceTypeEthernet
+                    else -> Libbox.InterfaceTypeOther
+                }
+                var interfaceFlags = 0
+                if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                    interfaceFlags = interfaceFlags or OsConstants.IFF_UP or OsConstants.IFF_RUNNING
+                }
+                if (systemInterface.isLoopback) interfaceFlags = interfaceFlags or OsConstants.IFF_LOOPBACK
+                if (systemInterface.isPointToPoint) interfaceFlags = interfaceFlags or OsConstants.IFF_POINTOPOINT
+                if (systemInterface.supportsMulticast()) interfaceFlags = interfaceFlags or OsConstants.IFF_MULTICAST
+                flags = interfaceFlags
+                metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+            }
+            result.add(item)
+        }
+        return InterfaceArray(result.iterator())
+    }
     override fun underNetworkExtension(): Boolean = false
     override fun includeAllNetworks(): Boolean = false
     override fun readWIFIState(): WIFIState? = null
@@ -213,8 +282,17 @@ class VayroVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification(text))
     }
 
-    private class EmptyInterfaces : NetworkInterfaceIterator {
-        override fun hasNext(): Boolean = false
-        override fun next(): NetworkInterface? = null
+    private class InterfaceArray(
+        private val iterator: Iterator<io.nekohasekai.libbox.NetworkInterface>
+    ) : NetworkInterfaceIterator {
+        override fun hasNext(): Boolean = iterator.hasNext()
+        override fun next(): io.nekohasekai.libbox.NetworkInterface? =
+            if (iterator.hasNext()) iterator.next() else null
+    }
+
+    private class StringArray(private val iterator: Iterator<String>) : StringIterator {
+        override fun len(): Int = 0
+        override fun hasNext(): Boolean = iterator.hasNext()
+        override fun next(): String = iterator.next()
     }
 }
