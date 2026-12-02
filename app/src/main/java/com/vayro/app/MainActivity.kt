@@ -135,8 +135,17 @@ private fun VayroRoot() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent) else context.startService(intent)
     }
     LaunchedEffect(Unit) {
+        val prefs = context.getSharedPreferences("vayro_vpn_state", Context.MODE_PRIVATE)
+        // Recover from a previous process death: a persisted "connecting" state
+        // must not leave the connect button disabled forever.
+        val previousState = prefs.getString("state", "disconnected") ?: "disconnected"
+        if (previousState == "connecting" || previousState == "disconnecting") {
+            prefs.edit()
+                .putString("state", "disconnected")
+                .putString("error", "تلاش قبلی کامل نشد؛ دوباره اتصال را امتحان کن.")
+                .apply()
+        }
         while (true) {
-            val prefs = context.getSharedPreferences("vayro_vpn_state", Context.MODE_PRIVATE)
             vpnState = prefs.getString("state", "disconnected") ?: "disconnected"
             vpnError = prefs.getString("error", "") ?: ""
             kotlinx.coroutines.delay(900)
@@ -224,6 +233,7 @@ private fun VayroRoot() {
                             if (selected == null) {
                                 Toast.makeText(context, "ابتدا یک کانفیگ اضافه و انتخاب کن.", Toast.LENGTH_LONG).show()
                             } else {
+                                Toast.makeText(context, "درخواست اتصال به VAYRO ارسال شد.", Toast.LENGTH_SHORT).show()
                                 pendingConfig = selected.raw
                                 val consentIntent = VpnService.prepare(context)
                                 if (consentIntent == null) {
